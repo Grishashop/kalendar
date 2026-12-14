@@ -76,10 +76,8 @@ export function currentTomPrice(
   if (!quote?.last || quote.cached || !Number.isFinite(now)) return null;
   const time = Date.parse(quote.observedAt ?? "");
   if (!Number.isFinite(time) || time > now) return null;
-  if (quote.moexDelayed) {
-    const moscowDay = (ms: number) => new Date(ms + 10800000).toISOString().slice(0,10);
-    if (moscowDay(time) !== moscowDay(now)) return null;
-  } else if (now - time > 900000) return null;
+  const moscowDay = (ms: number) => new Date(ms + 10800000).toISOString().slice(0,10);
+  if (moscowDay(time) !== moscowDay(now)) return null;
   return quote.last;
 }
 
@@ -98,4 +96,21 @@ export function readMoexTom(row: Record<string, unknown> | undefined, day: strin
   const trade = Date.parse(day+"T"+row.TIME+"+03:00");
   if (!Number.isFinite(trade) || trade > publication) return;
   return {noTrades:false, last:row.LAST, time:new Date(trade).toISOString()} as const;
+}
+
+export type TomPrice = {last:number; time:string; source:string; delayed?:boolean};
+
+// 15 минут — порог поиска резервного источника, а не срок действия
+// последней сделки. После него сравниваем время всех доступных цен за день.
+export function chooseTom(candidates: (TomPrice | undefined)[], day: string, now: number) {
+  let latest: TomPrice | undefined;
+  for (const q of candidates) {
+    if (!q || !Number.isFinite(q.last) || q.last <= 0) continue;
+    const time = Date.parse(q.time);
+    if (!Number.isFinite(time) || time > now ||
+        new Date(time + 10800000).toISOString().slice(0,10) !== day) continue;
+    if (!q.delayed && !staleTom(q,now)) return q;
+    if (!latest || time > Date.parse(latest.time)) latest = q;
+  }
+  return latest;
 }

@@ -39,3 +39,40 @@ test("Monday never inherits Sunday's percentage or expired commodity from the sn
   assert.equal(fresh.stocks[0].changePct,null);
   assert.equal(fresh.commodities.length,0);
 });
+
+test("CBR fallback preserves a dated TOM without losing the updated future or crossing midnight", () => {
+  const day = "2026-12-14";
+  const prev = snapshot(day,[],[]);
+  prev.currencies = [{secid:"USD000UTSTOM",name:"USD",last:83.9,observedAt:day+"T14:56:17+03:00",
+    changePct:null,open:null,high:null,low:null,unit:"₽"}];
+  for (const date of [day,"2026-12-15"]) {
+    const next = snapshot(date,[],[]);
+    next.generatedAt = date+"T15:19:00+03:00";
+    next.currencies = [{secid:"USD_CBR",name:"USD",last:82.79,changePct:0,open:null,high:null,low:null,unit:"₽",
+      future:{secid:"SiZ6",shortName:"Si-12.26",last:84,changePct:0}}];
+    restoreMissing(next,prev);
+    const q = next.currencies[0];
+    assert.equal(q.future?.last,84);
+    if (date === day) {
+      assert.equal(q.savedTom,true);
+      assert.equal(q.cbr?.value,82.79);
+      assert.equal(q.last,83.9);
+    } else assert.equal(q.secid,"USD_CBR");
+  }
+});
+
+test("older or missing TOM cannot displace today's more recent trade", () => {
+  const day = "2026-12-14";
+  const prev = snapshot(day,[],[]);
+  const quote = {secid:"USD000UTSTOM",name:"USD",last:83.9,observedAt:day+"T14:56:17+03:00",
+    changePct:null,open:null,high:null,low:null,unit:"₽"};
+  prev.currencies = [quote];
+  for (const missing of [true,false]) {
+    const next = snapshot(day,[],[]);
+    next.generatedAt = day+"T15:19:00+03:00";
+    if (!missing) next.currencies = [{...quote,last:83.8,observedAt:day+"T14:40:00+03:00"}];
+    restoreMissing(next,prev);
+    assert.equal(next.currencies[0].last,83.9);
+    assert.equal(next.currencies[0].savedTom,true);
+  }
+});

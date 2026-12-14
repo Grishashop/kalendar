@@ -445,27 +445,6 @@ function MiniCard({ q, compact }: { q: Quote; compact: boolean }) {
   );
 }
 
-function StockRow({ q, compact }: { q: Quote; compact: boolean }) {
-  return (
-    <div title={quoteInfo(q)} className={`grid grid-cols-[minmax(0,1fr)_auto_4.6rem] items-center gap-x-2 rounded-lg border border-slate-800 bg-slate-900 px-3 tabular-nums ${compact ? "py-1.5" : "py-2.5"}`}>
-      <div className="flex min-w-0 items-center gap-2">
-        <StockLogo secid={q.secid} compact={compact} />
-        <div className="min-w-0">
-          <div className="break-words text-sm font-medium text-slate-100">{q.name}</div>
-          <div className="text-[10px] tracking-wide text-slate-400">{q.secid}{q.cached && " · сохранено"}</div>
-        </div>
-      </div>
-      <span className="whitespace-nowrap text-right text-sm font-semibold">{fmtNum(q.last)} ₽</span>
-      <span className="text-right text-xs"><ChangeBadge pct={q.changePct} /></span>
-    </div>
-  );
-}
-
-// Плотная строка для топ-20 списков (акции/фьючерсы по обороту) в
-// «Расширенном виде» — 40 позиций суммарно, полноразмерная StockRow тут
-// была бы слишком высокой. Вторая метка — тикер акции или код контракта
-// фьючерса (q.contract), цена без принудительного "₽" (у фьючерсов бывают
-// другие единицы, а у общего топа по всем активам мы их не знаем).
 function VolumeRow({ q }: { q: Quote }) {
   return (
     <div title={quoteInfo(q)} className="flex items-baseline justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5">
@@ -498,11 +477,10 @@ function EmptyNote() {
 // --- Основной компонент ---
 
 // Режимы отображения акций: «По отраслям» и «Топ20» требуют
-// scope=full (весь борд TQBR), «Фишки» — только базовый набор.
-const STOCK_VIEWS: { key: "sectors" | "chips" | "top20" | "report"; label: string }[] = [
+// scope=full (весь борд TQBR), «Отчёт» — только базовый набор.
+const STOCK_VIEWS: { key: "sectors" | "top20" | "report"; label: string }[] = [
   { key: "report", label: "Отчёт" },
   { key: "sectors", label: "По отраслям" },
-  { key: "chips", label: "Фишки" },
   { key: "top20", label: "Топ20" },
 ];
 
@@ -514,7 +492,7 @@ export function MarketDashboard() {
   const [comment, setComment] = useState("");
   const isEditedRef = useRef(false);
   const commentRef = useRef<HTMLTextAreaElement>(null);
-  const [stockView, setStockView] = useState<"chips" | "sectors" | "top20" | "report">(
+  const [stockView, setStockView] = useState<"sectors" | "top20" | "report">(
     "report",
   );
   // Что сейчас реально загружено в data — "full" содержит топ-20 по
@@ -617,12 +595,7 @@ export function MarketDashboard() {
       })
     : null;
 
-  // Плотная вёрстка (мелкие отступы/шрифты) — для всего, кроме «Топ20»,
-  // где нужна ширина под два столбца. «max-w-2xl» — только у «Фишек»
-  // (узкий скриншот-дружелюбный вид); «По отраслям» использует всю
-  // ширину под сетку из 9 секторных блоков.
   const dense = stockView !== "top20";
-  const narrow = stockView === "chips";
 
   return (
     <div className="min-h-screen bg-[#0b1220] px-4 py-6 text-slate-100">
@@ -638,7 +611,7 @@ export function MarketDashboard() {
           </Link>
           <button
             onClick={() =>
-              void load(false, (stockView === "chips" || stockView === "report") ? "compact" : "full")
+              void load(false, stockView === "report" ? "compact" : "full")
             }
             disabled={loading}
             className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-emerald-500 disabled:opacity-50"
@@ -657,7 +630,7 @@ export function MarketDashboard() {
                   setStockView(key);
                   // "По отраслям" и "Топ20" тянут весь борд TQBR (scope=full) —
                   // догружаем в фоне, если раньше грузили только компактный набор.
-                  if (key !== "chips" && key !== "report" && dataScope !== "full" && !loading) {
+                  if (key !== "report" && dataScope !== "full" && !loading) {
                     void load(false, "full");
                   }
                 }}
@@ -736,7 +709,7 @@ export function MarketDashboard() {
             <div className="mt-1 text-sm text-slate-400">{error}</div>
             <button
               onClick={() =>
-                void load(true, (stockView === "chips" || stockView === "report") ? "compact" : "full")
+                void load(true, stockView === "report" ? "compact" : "full")
               }
               className="mt-4 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-500"
             >
@@ -773,7 +746,7 @@ export function MarketDashboard() {
               <button
                 type="button"
                 onClick={() =>
-                  void load(false, (stockView === "chips" || stockView === "report") ? "compact" : "full")
+                  void load(false, stockView === "report" ? "compact" : "full")
                 }
                 className="text-base font-semibold text-emerald-400 underline decoration-emerald-400/40 underline-offset-2 transition hover:text-emerald-300 hover:decoration-emerald-300"
               >
@@ -851,9 +824,6 @@ export function MarketDashboard() {
               </div>
             </header>
 
-            {/* Котировки: в узком (Фишки) режиме уже, чтобы убрать пустоту.
-                Комментарий и подвал остаются на всю ширину. */}
-            <div className={narrow ? "max-w-2xl" : ""}>
             {/* Индексы */}
             <section className={dense ? "mt-3" : "mt-5"}>
               {data.indices.length > 0 ? (
@@ -901,26 +871,7 @@ export function MarketDashboard() {
               )}
             </section>
 
-            {/* Акции: «Фишки» — фиксированный список (для
-                скриншотов); «По отраслям» — те же бумаги, сгруппированные по
-                секторам IMOEX; «Топ20» — два столбца топ-20 по обороту (акции
-                TQBR / ближайшие фьючерсы FORTS), независимо от STOCK_TICKERS. */}
-            {stockView === "chips" ? (
-              <section className="mt-3">
-                <h2 className="mb-1.5 text-sm font-semibold uppercase tracking-wide text-slate-400">
-                  Голубые фишки
-                </h2>
-                {data.stocks.length > 0 ? (
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    {data.stocks.map((q) => (
-                      <StockRow key={q.secid} q={q} compact />
-                    ))}
-                  </div>
-                ) : (
-                  <EmptyNote />
-                )}
-              </section>
-            ) : stockView === "sectors" ? (
+            {stockView === "sectors" ? (
               <section className="mt-3">
                 {loading && dataScope !== "full" ? (
                   <div className="flex items-center gap-2 py-2 text-sm text-slate-500">
@@ -993,7 +944,6 @@ export function MarketDashboard() {
                 </div>
               </section>
             )}
-            </div>
 
             {/* Комментарий */}
             <section className={dense ? "mt-3" : "mt-5"}>

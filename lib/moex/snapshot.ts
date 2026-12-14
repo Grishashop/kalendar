@@ -40,6 +40,32 @@ export function restoreMissing(fresh: MarketResponse, previous?: MarketResponse 
   }
   fresh.indices = combine(fresh.indices, previous.indices);
   fresh.stocks = combine(fresh.stocks, previous.stocks);
+  // Строка ЦБ не заменяет биржевую сделку. При сбое сохраняем TOM
+  // только за текущий день, отдельно обновляя курс ЦБ и фьючерс.
+  if (fresh.calendarDay && fresh.calendarDay === previous.calendarDay) {
+    for (const prior of previous.currencies) {
+      if (!prior.secid.endsWith("TOM") || prior.cached || prior.last == null ||
+          fresh.currencies.some(q=>q.secid.slice(0,3) === prior.secid.slice(0,3))) continue;
+      const time = Date.parse(prior.observedAt ?? "");
+      if (time <= Date.parse(fresh.generatedAt ?? "") &&
+          new Date(time + 10800000).toISOString().slice(0,10) === fresh.calendarDay) {
+        fresh.currencies.push({...prior, savedTom:true, cbr:null, future:null});
+      }
+    }
+    fresh.currencies = fresh.currencies.map(q => {
+      if (q.noTomTrades) return q;
+      const old = previous.currencies.find(row => row.secid.endsWith("TOM") &&
+        row.secid.slice(0,3) === q.secid.slice(0,3) && row.last != null && !row.cached);
+      const time = Date.parse(old?.observedAt ?? "");
+      const end = Date.parse(fresh.generatedAt ?? "");
+      if (!old || !Number.isFinite(time) || !Number.isFinite(end) || time > end ||
+          new Date(time + 10800000).toISOString().slice(0,10) !== fresh.calendarDay) return q;
+      const official = q.secid.endsWith("_CBR");
+      if (!official && !(time > Date.parse(q.observedAt ?? ""))) return q;
+      const cbr = official && q.last != null ? {value:q.last,changePct:q.changePct} : q.cbr;
+      return {...old,savedTom:true,cbr,future:q.future};
+    });
+  }
   fresh.currencies = combine(fresh.currencies, previous.currencies, q => q.secid.slice(0, 3));
   fresh.commodities = combine(fresh.commodities, previous.commodities, q => q.name);
   for (const group of previous.sectorStocks) {

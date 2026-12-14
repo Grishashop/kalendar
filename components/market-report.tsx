@@ -47,7 +47,7 @@ function marketComment(data: MarketResponse) {
   return parts.join(" ") || "Недостаточно данных для оценки динамики рынка. Проверьте котировки перед отправкой.";
 }
 
-function draw(canvas: HTMLCanvasElement, data: MarketResponse, logos: Map<string,HTMLImageElement>, note: string, demo:boolean) {
+function draw(canvas: HTMLCanvasElement, data: MarketResponse, logos: Map<string,HTMLImageElement>, note: string, demo:boolean, tablesOnly = false) {
   const now = data.generatedAt ?? data.stocks[0]?.receivedAt;
   const day = data.calendarDay;
   const stocks = data.stocks.filter(q=>STOCK_TICKERS.includes(q.secid)).sort((a,b)=>(b.changePct ?? -Infinity)-(a.changePct ?? -Infinity));
@@ -78,7 +78,7 @@ function draw(canvas: HTMLCanvasElement, data: MarketResponse, logos: Map<string
     "К последнему закрытию до 00:00 МСК";
   const delayed = data.currencies.some(q=>q.moexDelayed || q.noTomTrades);
   const showWarning = delayed || [...compared,...data.currencies.filter(q=>!q.secid.endsWith("_CBR"))].some(isStale);
-  const height = footerTop + 72 + (showWarning ? 23 : 0);
+  const height = tablesOnly ? commentTop : footerTop + 72 + (showWarning ? 23 : 0);
   canvas.width = 1800;
   canvas.height = height * 2;
   ctx.scale(2,2);
@@ -103,7 +103,7 @@ function draw(canvas: HTMLCanvasElement, data: MarketResponse, logos: Map<string
   }
   const rule = (y:number)=>box(30,y,840,1,"#283a50");
   function delta(q:Quote | FutureInfo | undefined,x:number,y:number,size=21,width=122) {
-    const marker = dates.length===2 && q?.changePct != null && q.closeDay===dates[1] ? "*" : "";
+    const marker = !tablesOnly && dates.length===2 && q?.changePct != null && q.closeDay===dates[1] ? "*" : "";
     text(pct(q?.changePct)+marker,x,y,size,color(q?.changePct),true,true,width);
   }
   function isStale(q?:Quote | FutureInfo) {
@@ -175,9 +175,9 @@ function draw(canvas: HTMLCanvasElement, data: MarketResponse, logos: Map<string
     const rate = currentTomPrice(tom, Date.parse(now ?? ""));
     if (rate == null) {
       text(q?.noTomTrades ? "нет сделок" : "нет цены",271,y,14,amber,false,true,68);
-    } else if (tom?.moexDelayed) {
+    } else if (tom && (tom.moexDelayed || tom.savedTom || isStale(tom))) {
       text(number(rate),271,y-8,17,amber,false,true,68);
-      text(msk(tom.observedAt).slice(11,16),271,y+11,14,amber,false,true,68);
+      text((tom.savedTom ? "кэш " : "") + msk(tom.observedAt).slice(11,16),271,y+11,14,amber,false,true,68);
     } else {
       text(number(rate),271,y,17,ink,false,true,68);
     }
@@ -229,6 +229,7 @@ function draw(canvas: HTMLCanvasElement, data: MarketResponse, logos: Map<string
       box(x,y+15,404,1,"#283a50");
     });
   }
+  if (tablesOnly) return;
   if (commentHeight) {
     box(30,commentTop,840,commentHeight,"#152a42",10);
     box(30,commentTop,5,commentHeight,"#83bdff",2);
@@ -269,10 +270,12 @@ export function MarketReport({data,disabled,demo=false}:{data:MarketResponse;dis
   },[data,logos,note,demo]);
   async function save(copy:boolean) {
     try {
-      const png = new Promise<Blob>((resolve,reject)=>canvas.current!.toBlob(blob=>blob?resolve(blob):reject(),"image/png"));
+      const output = copy ? document.createElement("canvas") : canvas.current!;
+      if (copy) draw(output,data,logos,"",demo,true);
+      const png = new Promise<Blob>((resolve,reject)=>output.toBlob(blob=>blob?resolve(blob):reject(),"image/png"));
       if (copy) {
         await navigator.clipboard.write([new ClipboardItem({"image/png":png})]);
-        setStatus("Скопировано. Вставьте в сообщение.");
+        setStatus("Скопировано без комментария и сносок.");
       } else {
         const a = document.createElement("a");
         a.href=URL.createObjectURL(await png);
@@ -289,8 +292,8 @@ export function MarketReport({data,disabled,demo=false}:{data:MarketResponse;dis
     <div className="mb-3 flex flex-wrap items-center gap-2 text-sm print:hidden">
       <button className="mr-auto rounded-lg border border-slate-600 px-4 py-2" aria-expanded={editing}
         onClick={()=>setEditing(!editing)}>{editing ? "Готово" : "Изменить комментарий"}</button>
-      <button disabled={disabled} onClick={()=>save(true)} className="rounded-lg bg-emerald-600 px-4 py-2 font-semibold disabled:opacity-50">Копировать отчёт</button>
-      <button disabled={disabled} onClick={()=>save(false)} className="rounded-lg bg-slate-700 px-4 py-2 disabled:opacity-50">Скачать PNG</button>
+      <button title="Без комментария и сносок" disabled={disabled} onClick={()=>save(true)} className="rounded-lg bg-emerald-600 px-4 py-2 font-semibold disabled:opacity-50">Копировать отчёт</button>
+      <button title="Полный отчёт с комментарием и сносками" disabled={disabled} onClick={()=>save(false)} className="rounded-lg bg-slate-700 px-4 py-2 disabled:opacity-50">Скачать PNG</button>
       <span role="status">{status}</span>
     </div>
     {editing && <div className="mb-3 print:hidden">

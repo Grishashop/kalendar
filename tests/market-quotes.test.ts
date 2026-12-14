@@ -70,3 +70,17 @@ test("MOEX TOM uses same-day LAST and TIME, never substitutes MARKETPRICE or pub
   assert.equal(readMoexTom(row,"2026-12-15",now+86400000),undefined);
   assert.deepEqual(readMoexTom({...row,SECID:"EUR_RUB__TOM",NUMTRADES:0,LAST:null,MARKETPRICE:89.8726},day,now),{noTrades:true});
 });
+
+test("TOM retains the latest same-day observation through gaps between trades", async () => {
+  const {chooseTom,currentTomPrice} = await import("../lib/moex/quote-priority.ts");
+  const day = "2026-12-14";
+  const now = Date.parse(day+"T15:19:00+03:00");
+  const old = {source:"broker",time:"2026-12-11T15:30:00Z",last:82.79};
+  const bar = {source:"candle",time:day+"T14:50:00+03:00",last:83.9};
+  const trade = {source:"ISS",time:day+"T14:56:17+03:00",last:83.9,delayed:true};
+  assert.equal(chooseTom([old,bar,trade],day,now),trade);
+  assert.equal(chooseTom([old,bar],day,now),bar);
+  assert.equal(chooseTom([old],day,now),undefined);
+  assert.equal(currentTomPrice({last:bar.last,observedAt:bar.time},now),83.9);
+  assert.equal(currentTomPrice({last:bar.last,observedAt:bar.time},now+86400000),null);
+});
