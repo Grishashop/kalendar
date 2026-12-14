@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { TOM, currentTomPrice } from "@/lib/moex/quote-priority";
+import { contractLabel } from "@/lib/moex/contract-label";
 import { STOCK_TICKERS } from "@/lib/moex/blue-chips";
 import { drawFlag, drawCommodity, drawMarketIllustration } from "./market-report-icons";
 import type { MarketResponse, Quote, FutureInfo } from "@/app/api/market/route";
@@ -93,6 +94,13 @@ function draw(canvas: HTMLCanvasElement, data: MarketResponse, logos: Map<string
     ctx.textAlign=right?"right":"left";
     ctx.fillText(value,x,y,width);
   }
+  function contract(name:string | undefined,x:number,y:number,width:number,size:number,right=false) {
+    ctx.font = size+"px Arial";
+    const label = name ? contractLabel(name) : "—";
+    // Не сжимаем буквы через fillText(maxWidth) даже для незнакомого кода.
+    const short = ctx.measureText(label).width <= width ? label : "Фьючерс";
+    text(short,x,y,size,muted,false,right);
+  }
   const rule = (y:number)=>box(30,y,840,1,"#283a50");
   function delta(q:Quote | FutureInfo | undefined,x:number,y:number,size=21,width=122) {
     const marker = dates.length===2 && q?.changePct != null && q.closeDay===dates[1] ? "*" : "";
@@ -129,7 +137,7 @@ function draw(canvas: HTMLCanvasElement, data: MarketResponse, logos: Map<string
     delta(q,x+392,145,25);
     box(x+17,178,375,1,"#304159");
     if (f?.last && q?.last && !isStale(f) && !isStale(q)) text("Базис "+pct((f.last/q.last-1)*100),x+392,171,16,muted,false,true);
-    text(f?.shortName || "Фьючерс",x+17,204,17,muted,false,false,108);
+    contract(f?.shortName,x+17,204,108,18);
     text(number(f?.last),x+246,204,19,priceColor(f),false,true,120);
     delta(f,x+392,204,18);
   });
@@ -144,7 +152,7 @@ function draw(canvas: HTMLCanvasElement, data: MarketResponse, logos: Map<string
   text("ЦБ "+date(data.cbrDate),196,heading,16,muted,false,true);
   text("TOM",271,heading,16,muted,false,true);
   text("Фьючерс",352,heading,16,muted,false,true);
-  text("Изм. фьюч.",434,heading,15,muted,false,true,77);
+  text("Изм., %",434,heading,16,muted,false,true);
   text("Фьючерс",466,heading,16,muted);
   text("Цена",751,heading,16,muted,false,true);
   text("Изменение",870,heading,16,muted,false,true);
@@ -174,7 +182,7 @@ function draw(canvas: HTMLCanvasElement, data: MarketResponse, logos: Map<string
       text(number(rate),271,y,17,ink,false,true,68);
     }
     text(number(f?.last),352,y-8,18,priceColor(f),false,true,73);
-    text(f?.shortName||"—",352,y+11,14,muted,false,true,78);
+    contract(f?.shortName,352,y+11,76,15,true);
     delta(f,434,y,18,75);
   });
   ["Brent","Золото","Природный газ"].forEach((name,i)=>{
@@ -182,7 +190,7 @@ function draw(canvas: HTMLCanvasElement, data: MarketResponse, logos: Map<string
     const y = marketRow(i);
     drawCommodity(ctx,name,466,y-20);
     text(name,505,y-8,18,ink,true,false,146);
-    text(q?.contract||"—",505,y+11,15,muted,false,false,146);
+    contract(q?.contract,505,y+11,146,16);
     text(number(q?.last),751,y-8,19,priceColor(q),false,true,94);
     text(q?.unit??"",751,y+11,15,muted,false,true);
     delta(q,870,y,19,108);
