@@ -46,3 +46,9 @@ export function mergeQuoteRows(
   }
   return [...rows.values()];
 }
+
+export function alorTradeTime(value: unknown): string | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return;
+  const ms = value < 1e12 ? value * 1000 : value;
+  if (ms <= Date.now() + 60000) return new Date(ms).toISOString();
+}

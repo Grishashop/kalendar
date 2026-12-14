@@ -17,13 +17,24 @@ export function restoreMissing(fresh: MarketResponse, previous?: MarketResponse 
     for (const q of result) {
       if (q.changePct !== null || !q.observedAt) continue;
       const prior = old.find(row => row.secid === q.secid && row.observedAt === q.observedAt && row.last === q.last);
-      if (prior) q.changePct = prior.changePct;
+      if (prior && previous?.calendarDay === fresh.calendarDay) {
+        q.changePct = prior.changePct;
+        q.closeDay = prior.closeDay;
+      }
     }
     const keys = new Set(result.map(key));
     for (const q of old) {
       if (keys.has(key(q)) || q.last === null || !q.receivedAt ||
           Date.now() - Date.parse(q.receivedAt) > 7 * 86400000) continue;
-      result.push({ ...q, cached: true });
+      if (q.expiry && fresh.calendarDay && q.expiry < fresh.calendarDay) continue;
+      const cached = {...q, cached: true};
+      if (previous?.calendarDay !== fresh.calendarDay) {
+        cached.changePct = null;
+        cached.closeDay = undefined;
+        cached.future = null;
+        cached.cbr = null;
+      }
+      result.push(cached);
     }
     return result;
   }

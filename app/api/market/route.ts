@@ -1,10 +1,10 @@
 import { unstable_cache } from "next/cache";
 import { restoreMissing } from "@/lib/moex/snapshot";
 import { getCache } from "@vercel/functions";
-import { lastCandleBefore, preferIndexCandle, previousMoscowDay, quoteSessionDay } from "@/lib/moex/calendar";
+import { lastCandleBefore, preferIndexCandle, previousMoscowDay, calendarChange, activeContract } from "@/lib/moex/calendar";
 import { NextResponse } from "next/server";
 import { fetchJson, lastOrNull, num, parseIssTable, todayMsk } from "@/lib/moex/iss";
-import { mergeQuoteRows, validPrice, type ProviderQuote } from "@/lib/moex/quote-priority";
+import { alorTradeTime, mergeQuoteRows, validPrice, type ProviderQuote } from "@/lib/moex/quote-priority";
 import { candleCloses, getMarketInstruments, getTBankPrices, TICKER_TO_TBANK_UID } from "@/lib/tbank/invest";
 import { alorFetch, getQuotes as getAlorQuotes } from "@/lib/ticker/alor";
 import { SECTOR_GROUPS } from "@/lib/moex/sectors";
@@ -35,6 +35,8 @@ export const maxDuration = 60;
 // --- Контракт ответа (его же использует клиент) ---
 
 export interface Quote {
+  closeDay?: string;
+  expiry?: string;
   secid: string;
   name: string;
   last: number | null;
@@ -61,6 +63,9 @@ export interface Quote {
 
 // Ближайший фьючерс; last уже приведён к единицам базового актива.
 export interface FutureInfo {
+  closeDay?: string;
+  observedAt?: string;
+  expiry?: string;
   secid: string; // напр. "MXU6", "SiU6"
   shortName: string; // напр. "MIX-9.26", "Si-9.26"
   last: number | null;
@@ -81,6 +86,7 @@ export interface SectorGroup {
 
 export interface MarketResponse {
   calendarDay?: string;
+  generatedAt?: string;
   rankingTimes?: Record<string, string>;
   indices: IndexQuote[];
   stocks: Quote[];
@@ -143,6 +149,7 @@ async function fetchAlorQuotes(symbols: string[]): Promise<Map<string, ProviderQ
       if (last === null) continue;
       quotes.set(row.symbol, {
         last,
+        time: alorTradeTime(row.last_price_timestamp),
         changePct: num(row.change_percent),
         open: lastOrNull(row.open_price),
         high: lastOrNull(row.high_price),
@@ -230,20 +237,23 @@ const calendarClose = unstable_cache(async (
   // окно к последней сделке даже при длительной приостановке торгов.
   const from = end - 14 * 86400000;
   const week = 7 * 86400000;
-  const candidates = id ? await candleCloses(id, end - week, end).catch(() => []) : [];
-  if (id && !lastCandleBefore(candidates, end)) {
+  const recent = id ? await candleCloses(id, end - week, end).catch(() => null) : null;
+  const candidates = recent ?? [];
+  // При тайм-ауте сразу переходим к Алору. Более старая неделя полезна
+  // только если первая успешно загрузилась и действительно пуста.
+  if (recent && !lastCandleBefore(recent, end)) {
     candidates.push(...await candleCloses(id, from, end - week).catch(() => []));
   }
   const primary = lastCandleBefore(candidates, end);
-  if (primary && primary.time >= start) return primary.close;
+  if (primary && primary.time >= start) return primary;
 
   const params = new URLSearchParams({exchange: "MOEX", symbol, tf: "3600", countBack: "1",
     from: String(start / 1000), to: String(end / 1000 - 1)});
-  const alor = await alorFetch("/md/v2/history?" + params, AbortSignal.timeout(2000))
+  const alor = await alorFetch("/md/v2/history?" + params, AbortSignal.timeout(4500))
     .catch(() => null) as {history?: {time: number; close: number}[]} | null;
   for (const row of alor?.history ?? []) candidates.push({time: row.time * 1000, close: row.close});
   const broker = lastCandleBefore(candidates, end);
-  if (broker && broker.time >= start) return broker.close;
+  if (broker && broker.time >= start) return broker;
 
   const firstDay = new Date(from + 10800000).toISOString().slice(0, 10);
   const url = `https://iss.moex.com/iss/engines/${spec.engine}/markets/${spec.market}/boards/${spec.board}/securities/${encodeURIComponent(symbol)}/candles.json?interval=60&iss.meta=off&candles.columns=begin,close&from=${firstDay}&till=${day}`;
@@ -251,22 +261,10 @@ const calendarClose = unstable_cache(async (
   for (const row of rows) candidates.push({
     time: Date.parse(String(row.begin).replace(" ", "T") + "+03:00"), close: Number(row.close),
   });
-  const last = lastCandleBefore(candidates, end);
+  const last = lastCandleBefore(candidates.filter(row => row.time >= from), end);
   if (!last) throw new Error("Нет свечей до начала сегодняшнего дня");
-  return last.close;
-}, ["market-calendar-close-v2"], { revalidate: 86400 });
-
-async function latestSessionDay(symbol: string, id: string | undefined, now: number) {
-  const params = new URLSearchParams({exchange: "MOEX", symbol, tf: "3600", countBack: "1",
-    from: String(Math.floor(now / 1000) - 86400), to: String(Math.floor(now / 1000))});
-  const alor = await alorFetch("/md/v2/history?" + params, AbortSignal.timeout(2000))
-    .catch(() => null) as {history?: {time: number; close: number}[]} | null;
-  const bar = lastCandleBefore((alor?.history ?? []).map(c => ({time: c.time * 1000, close: c.close})), now + 1);
-  if (bar) return quoteSessionDay(bar.time);
-  const rows = id ? await candleCloses(id, now - 7 * 86400000, now).catch(() => []) : [];
-  const latest = lastCandleBefore(rows, now + 1);
-  return latest ? quoteSessionDay(latest.time) : null;
-}
+  return last;
+}, ["market-calendar-close-v3"], { revalidate: 86400 });
 
 async function applyCalendarChange(
   body: MarketResponse, fortsAllJson: unknown, instruments: Map<string,string>, quoteTimes: Map<string, string>, deadline: number,
@@ -291,15 +289,13 @@ async function applyCalendarChange(
     ...[...stockSecids].map(secid => ({secid, spec: TQBR_SPEC})),
     ...[...futuresSecids].map(secid => ({secid, spec: FORTS_SPEC})),
   ];
-  const prevClose = new Map<string, number>();
+  const prevClose = new Map<string, { time: number; close: number }>();
   let next = 0;
   async function worker() {
     while (next < jobs.length && Date.now() < deadline) {
       const { secid, spec } = jobs[next++];
       const id = instruments.get(secid);
-      const day = quoteSessionDay(Date.parse(quoteTimes.get(secid) ?? "")) ??
-        await latestSessionDay(secid, id, Date.now());
-      if (!day) continue;
+      const day = body.calendarDay!;
       const price = await calendarClose(spec, secid, id ?? "", day).catch(() => null);
       if (price !== null) prevClose.set(secid, price);
     }
@@ -322,9 +318,9 @@ async function applyCalendarChange(
     rawLast: number | null,
   ): void => {
     if (target.cached) return;
-    const prev = prevClose.get(secid);
-    if (prev === undefined || rawLast === null) { target.changePct = null; return; }
-    target.changePct = ((rawLast - prev) / prev) * 100;
+    const observedAt = quoteTimes.get(secid);
+    Object.assign(target, calendarChange(rawLast, prevClose.get(secid), observedAt));
+    if (observedAt) Object.assign(target, {observedAt});
   };
 
   body.stocks.forEach((q) => applyPct(q, q.secid, q.last));
@@ -482,8 +478,9 @@ function frontContract(
   md: Map<string, Record<string, unknown>>,
   assetCode: string,
 ): { r: Record<string, unknown>; m: Record<string, unknown> } | null {
+  const today = todayMsk();
   const series = secRows
-    .filter((r) => r["ASSETCODE"] === assetCode)
+    .filter((r) => r["ASSETCODE"] === assetCode && activeContract(r.LASTTRADEDATE, today))
     .map((r) => ({ r, m: md.get(String(r["SECID"])) }))
     .filter(({ m }) => m && futuresPrice(m) !== null)
     .sort((a, b) =>
@@ -568,6 +565,7 @@ function buildCommodities(json: unknown): Quote[] {
     if (!front) continue;
     // Котировка сырья на MOEX — это и есть ближайший фьючерс; подписываем контракт.
     out.push({
+      expiry: String(front.r.LASTTRADEDATE).slice(0,10),
       secid: String(front.r["SECID"]),
       name,
       last: futuresPrice(front.m),
@@ -599,6 +597,7 @@ function buildFuturesMap(
     if (!front) continue;
     const raw = futuresPrice(front.m);
     out[key] = {
+      expiry: String(front.r.LASTTRADEDATE).slice(0,10),
       secid: String(front.r["SECID"]),
       shortName: String(front.r["SHORTNAME"] ?? ""),
       last: raw === null ? null : raw / scale,
@@ -769,7 +768,7 @@ export async function GET(request: Request) {
   const startedAt = Date.now();
   const today = todayMsk();
   const fullScope = new URL(request.url).searchParams.get("scope") === "full";
-  const cache = getCache({namespace: "market-calendar-v1"});
+  const cache = getCache({namespace: "market-calendar-v2"});
   const cacheKey = fullScope ? "full" : "compact";
   const previousRequest = cache.get(cacheKey).then(async value =>
     value ?? await cache.get(fullScope ? "compact" : "full")).catch(() => null);
@@ -992,6 +991,7 @@ export async function GET(request: Request) {
     if (q.candleTime) quoteTimes.set(q.secid === "IMOEX" ? "IMOEX2" : q.secid, q.candleTime);
   }
   await applyCalendarChange(body, fullScope ? topFuturesJson : fortsJson, instruments, quoteTimes, startedAt + 44000);
+  body.generatedAt = new Date().toISOString();
   restoreMissing(body, previous);
   if (!fullScope) body.sectorStocks = [];
   if (!body.indices.length && !body.stocks.length && !body.currencies.length && !body.commodities.length) {

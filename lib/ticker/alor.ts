@@ -1,4 +1,6 @@
 import "server-only";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import type { Candle, SecuritySearchResult } from "@/lib/ticker/instruments";
 
 const OAUTH_URL = "https://oauth.alor.ru/refresh";
@@ -13,6 +15,28 @@ interface TokenCache {
 }
 
 let tokenCache: TokenCache | null = null;
+let pending: Promise<TokenCache> | undefined;
+let localToken: Promise<string | undefined> | undefined;
+
+async function readLocalToken() {
+  const names = [process.env.ALOR_KEYCHAIN_SERVICE, "ALOR_TOKEN", "ALOR_REFRESH_TOKEN",
+    "alor_token", "alor_refresh_token"];
+  for (const name of names) {
+    if (!name) continue;
+    const token = await promisify(execFile)("/usr/bin/security",
+      ["find-generic-password", "-s", name, "-w"], {timeout: 1500})
+      .then(({stdout}) => stdout.trim(), () => undefined);
+    if (token) return token;
+  }
+}
+
+async function configuredToken() {
+  if (process.platform === "darwin" && process.env.NODE_ENV === "development") {
+    const local = await (localToken ??= readLocalToken());
+    if (local) return local;
+  }
+  return process.env.ALOR_TOKEN || process.env.ALOR_REFRESH_TOKEN;
+}
 
 function decodeJwtExp(jwt: string): number {
   const payloadPart = jwt.split(".")[1];
@@ -28,11 +52,7 @@ function decodeJwtExp(jwt: string): number {
   return payload.exp;
 }
 
-async function fetchAccessToken(signal?: AbortSignal): Promise<TokenCache> {
-  const refreshToken = process.env.ALOR_TOKEN;
-  if (!refreshToken) {
-    throw new Error("alor_auth_failed");
-  }
+async function fetchAccessToken(refreshToken: string, signal?: AbortSignal): Promise<TokenCache> {
   const res = await fetch(
     `${OAUTH_URL}?token=${encodeURIComponent(refreshToken)}`,
     { method: "POST", cache: "no-store", signal },
@@ -54,14 +74,17 @@ async function fetchAccessToken(signal?: AbortSignal): Promise<TokenCache> {
  * без заголовка Authorization и получают публичные данные с задержкой 15 мин.
  */
 export async function getAccessToken(signal?: AbortSignal): Promise<string | null> {
-  if (!process.env.ALOR_TOKEN) {
+  const refreshToken = await configuredToken();
+  if (!refreshToken) {
     return null;
   }
   const now = Math.floor(Date.now() / 1000);
   if (tokenCache && tokenCache.exp - now > EXPIRY_SAFETY_MARGIN_SEC) {
     return tokenCache.jwt;
   }
-  tokenCache = await fetchAccessToken(signal);
+  // Одно обновление JWT на параллельные запросы котировок и свечей.
+  pending ??= fetchAccessToken(refreshToken, signal).finally(() => { pending = undefined; });
+  tokenCache = await pending;
   return tokenCache.jwt;
 }
 

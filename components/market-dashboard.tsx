@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { MarketReport } from "./market-report";
 import Link from "next/link";
 import { Coins, Droplet, Flame, Landmark, Globe, RotateCcw } from "lucide-react";
 import { restoreMissing } from "@/lib/moex/snapshot";
@@ -295,7 +296,7 @@ function ChangeBadge({ pct }: { pct: number | null }) {
   return (
     <span title={pct === null ? undefined : pct.toLocaleString("ru-RU", {maximumSignificantDigits: 8}) + "%"}
       className={`whitespace-nowrap font-semibold tabular-nums ${tiny ? "text-slate-400" : changeColor(pct)}`}>
-      {tiny ? "< 0,1%" : pct === 0 ? "0,0%" : `${arrow(pct)} ${fmtPct(pct)}`.trim()}
+      {tiny ? `${pct > 0 ? "+" : "−"}${Math.abs(pct).toLocaleString("ru-RU", {maximumSignificantDigits: 2})}%` : pct === 0 ? "0,0%" : `${arrow(pct)} ${fmtPct(pct)}`.trim()}
     </span>
   );
 }
@@ -496,23 +497,25 @@ function EmptyNote() {
 
 // --- Основной компонент ---
 
-// Три режима отображения акций: «По отраслям» и «Топ20» требуют
+// Режимы отображения акций: «По отраслям» и «Топ20» требуют
 // scope=full (весь борд TQBR), «Фишки» — только базовый набор.
-const STOCK_VIEWS: { key: "sectors" | "chips" | "top20"; label: string }[] = [
+const STOCK_VIEWS: { key: "sectors" | "chips" | "top20" | "report"; label: string }[] = [
+  { key: "report", label: "Отчёт" },
   { key: "sectors", label: "По отраслям" },
   { key: "chips", label: "Фишки" },
   { key: "top20", label: "Топ20" },
 ];
 
 export function MarketDashboard() {
+  const [preview, setPreview] = useState<MarketResponse | null>(null);
   const [data, setData] = useState<MarketResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [comment, setComment] = useState("");
   const isEditedRef = useRef(false);
   const commentRef = useRef<HTMLTextAreaElement>(null);
-  const [stockView, setStockView] = useState<"chips" | "sectors" | "top20">(
-    "chips",
+  const [stockView, setStockView] = useState<"chips" | "sectors" | "top20" | "report">(
+    "report",
   );
   // Что сейчас реально загружено в data — "full" содержит топ-20 по
   // обороту (акции+фьючерсы), "compact" — нет. Нужно, чтобы понять,
@@ -539,7 +542,7 @@ export function MarketDashboard() {
         }
         const md = json as MarketResponse;
         try {
-          const key = "market-calendar-v1:" + scope;
+          const key = "market-calendar-v2:" + scope;
           const stored = localStorage.getItem(key);
           if (stored) restoreMissing(md, JSON.parse(stored));
           localStorage.setItem(key, JSON.stringify(md));
@@ -580,11 +583,9 @@ export function MarketDashboard() {
     return () => clearInterval(id);
   }, [loading]);
 
-  // Плотность запоминается между открытиями (удобно для повторных скриншотов).
   useEffect(() => {
-    const saved = localStorage.getItem("market-view");
-    if (saved === "chips" || saved === "sectors" || saved === "top20") {
-      setStockView(saved);
+    if (process.env.NODE_ENV === "development" && new URLSearchParams(location.search).has("demo")) {
+      void import("./market-report-demo").then(m=>setPreview(m.demoReport));
     }
   }, []);
 
@@ -594,7 +595,7 @@ export function MarketDashboard() {
     if (!el) return;
     el.style.height = "auto";
     el.style.height = `${el.scrollHeight}px`;
-  }, [comment]);
+  }, [comment, stockView]);
 
   const now = new Date();
   const dateRu = now.toLocaleDateString("ru-RU", {
@@ -637,7 +638,7 @@ export function MarketDashboard() {
           </Link>
           <button
             onClick={() =>
-              void load(false, stockView === "chips" ? "compact" : "full")
+              void load(false, (stockView === "chips" || stockView === "report") ? "compact" : "full")
             }
             disabled={loading}
             className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-emerald-500 disabled:opacity-50"
@@ -647,16 +648,16 @@ export function MarketDashboard() {
             )}
             {loading ? `Обновление… ${elapsedSec}с` : "Обновить"}
           </button>
-          <div className="flex gap-1 rounded-lg border border-slate-700 bg-slate-800 p-1">
+          <div className="flex flex-wrap gap-1 rounded-lg border border-slate-700 bg-slate-800 p-1">
             {STOCK_VIEWS.map(({ key, label }) => (
               <button
                 key={key}
+                aria-pressed={stockView === key}
                 onClick={() => {
                   setStockView(key);
-                  localStorage.setItem("market-view", key);
                   // "По отраслям" и "Топ20" тянут весь борд TQBR (scope=full) —
                   // догружаем в фоне, если раньше грузили только компактный набор.
-                  if (key !== "chips" && dataScope !== "full" && !loading) {
+                  if (key !== "chips" && key !== "report" && dataScope !== "full" && !loading) {
                     void load(false, "full");
                   }
                 }}
@@ -684,6 +685,7 @@ export function MarketDashboard() {
           </Link>
         </div>
 
+        {preview && !data && !loading && stockView === "report" && <MarketReport data={preview} disabled={false} demo />}
         {/* Обновление, когда данные уже на экране — раньше единственной
             обратной связью было изменение текста кнопки на "Обновление…",
             без ощущения прогресса. Тот же псевдопрогресс-бар, что и на
@@ -734,7 +736,7 @@ export function MarketDashboard() {
             <div className="mt-1 text-sm text-slate-400">{error}</div>
             <button
               onClick={() =>
-                void load(true, stockView === "chips" ? "compact" : "full")
+                void load(true, (stockView === "chips" || stockView === "report") ? "compact" : "full")
               }
               className="mt-4 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-500"
             >
@@ -745,7 +747,7 @@ export function MarketDashboard() {
         {/* Первая загрузка ещё не запрошена — автозагрузки на маунте нет
             намеренно: /api/market дёргает не только бесплатный MOEX, но и
             авторизованный токен ALOR, обновление — только по явному клику. */}
-        {!loading && !data && !error && (
+        {!loading && !data && !error && !(preview && stockView === "report") && (
           <div className="rounded-2xl border border-slate-800 bg-slate-900 p-10 text-center">
             <svg
               viewBox="0 0 160 48"
@@ -771,7 +773,7 @@ export function MarketDashboard() {
               <button
                 type="button"
                 onClick={() =>
-                  void load(false, stockView === "chips" ? "compact" : "full")
+                  void load(false, (stockView === "chips" || stockView === "report") ? "compact" : "full")
                 }
                 className="text-base font-semibold text-emerald-400 underline decoration-emerald-400/40 underline-offset-2 transition hover:text-emerald-300 hover:decoration-emerald-300"
               >
@@ -821,7 +823,8 @@ export function MarketDashboard() {
         )}
 
         {/* Зона дашборда (скриншотится) */}
-        {data && (
+        {data && stockView === "report" && <MarketReport data={data} disabled={loading || !!error} />}
+        {data && stockView !== "report" && (
           <div
             className={`rounded-2xl border border-slate-800 bg-[#0b1220] ${dense ? "p-4" : "p-6"}`}
           >

@@ -26,3 +26,16 @@ test("an index summary without a quote timestamp cannot replace the current sess
   assert.equal(preferIndexCandle(candle, candle), false);
   assert.equal(preferIndexCandle(undefined), false);
 });
+
+test("Monday never inherits Sunday's percentage or expired commodity from the snapshot", () => {
+  const old = snapshot("2026-12-13",[],[]);
+  const fresh = snapshot("2026-12-14",[],[]);
+  const quote = {secid:"SBER",name:"Сбербанк",last:100,changePct:3,closeDay:"2026-12-12",
+    open:null,high:null,low:null,unit:"₽",receivedAt:new Date().toISOString(),observedAt:"2026-12-13T15:00:00Z"};
+  old.stocks.push(quote);
+  old.commodities.push({...quote,secid:"NG",expiry:"2026-11-30"});
+  fresh.stocks.push({...quote,changePct:null,closeDay:undefined});
+  restoreMissing(fresh,old);
+  assert.equal(fresh.stocks[0].changePct,null);
+  assert.equal(fresh.commodities.length,0);
+});

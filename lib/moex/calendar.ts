@@ -30,3 +30,17 @@ export function preferIndexCandle(candleTime?: string, quoteTime?: string): bool
   const quote = Date.parse(quoteTime ?? "");
   return Number.isFinite(candle) && (!Number.isFinite(quote) || candle > quote);
 }
+
+// Граница определяется датой отчёта, даже до первой сегодняшней сделки.
+export function calendarChange(last: number | null, base?: {time: number; close: number}, observedAt?: string) {
+  const closeDay = base && quoteSessionDay(base.time);
+  if (!base || !closeDay || !Number.isFinite(base.close) || !base.close || last === null ||
+      (observedAt && Date.parse(observedAt) < base.time)) {
+    return {changePct: null, closeDay: undefined};
+  }
+  return {changePct: (last - base.close) / base.close * 100, closeDay};
+}
+
+export function activeContract(expiry: unknown, day: string) {
+  return typeof expiry === "string" && /^\d{4}-\d{2}-\d{2}/.test(expiry) && expiry.slice(0, 10) >= day;
+}

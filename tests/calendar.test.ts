@@ -38,3 +38,26 @@ test("overnight a stock retains its last session until the first new trade", asy
   const next = quoteSessionDay(Date.parse("2026-11-26T07:00:01+03:00"))!;
   assert.equal(lastCandleBefore(candles,previousMoscowDay(next).end)?.close,104);
 });
+
+import { calendarChange, activeContract } from "../lib/moex/calendar.ts";
+
+test("Monday report uses Sunday, Saturday or Friday independently for each symbol", () => {
+  const {end} = previousMoscowDay("2026-12-14");
+  const candles = [11,12,13,14].map(day => ({
+    time: Date.parse(`2026-12-${day}T18:00:00+03:00`), close: 87+day,
+  }));
+  for (const day of [13,12,11]) {
+    const base = lastCandleBefore(candles.filter(c => c.time >= end || c.close <= 87+day), end)!;
+    assert.deepEqual(calendarChange(102,base), {closeDay: '2026-12-'+day, changePct: (102-base.close)/base.close*100});
+  }
+  const sunday = candles[2];
+  assert.equal(calendarChange(100,sunday,"2026-12-13T18:30:00+03:00").changePct,0);
+  assert.equal(calendarChange(99,sunday,"2026-12-12T18:30:00+03:00").changePct,null);
+  assert.equal(calendarChange(102).changePct,null);
+});
+
+test("front contract must have a known unexpired last trade date", () => {
+  assert.equal(activeContract("2026-12-14","2026-12-14"),true);
+  assert.equal(activeContract("2026-11-30","2026-12-14"),false);
+  assert.equal(activeContract(undefined,"2026-12-14"),false);
+});
