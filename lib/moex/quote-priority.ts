@@ -52,3 +52,50 @@ export function alorTradeTime(value: unknown): string | undefined {
   const ms = value < 1e12 ? value * 1000 : value;
   if (ms <= Date.now() + 60000) return new Date(ms).toISOString();
 }
+
+export const TOM = {USD: "USD000UTSTOM", EUR: "EUR_RUB__TOM", CNY: "CNYRUB_TOM"} as const;
+
+export function staleTom(quote: ProviderQuote | undefined, now: number) {
+  const time = Date.parse(quote?.time ?? "");
+  return !Number.isFinite(time) || now - time > 15 * 60_000;
+}
+
+// Сохраняем приоритет Т-Инвестиций, если у Алора нет подтверждённой более свежей цены.
+export function preferAlorTom(primary: ProviderQuote, backup: ProviderQuote | undefined, now: number) {
+  if (!staleTom(primary, now) || !validPrice(backup)) return false;
+  const time = Date.parse(backup.time ?? "");
+  const previous = Date.parse(primary.time ?? "");
+  return Number.isFinite(time) && time <= now && (!Number.isFinite(previous) || time > previous);
+}
+
+// Не выдаём архивную цену за актуальный курс в отчёте.
+export function currentTomPrice(
+  quote: {last: number | null; observedAt?: string; cached?: boolean; moexDelayed?: boolean} | undefined,
+  now: number,
+): number | null {
+  if (!quote?.last || quote.cached || !Number.isFinite(now)) return null;
+  const time = Date.parse(quote.observedAt ?? "");
+  if (!Number.isFinite(time) || time > now) return null;
+  if (quote.moexDelayed) {
+    const moscowDay = (ms: number) => new Date(ms + 10800000).toISOString().slice(0,10);
+    if (moscowDay(time) !== moscowDay(now)) return null;
+  } else if (now - time > 900000) return null;
+  return quote.last;
+}
+
+// SYSTIME датирует публикацию, TIME — последнюю сделку. На CETS берём
+// календарную дату из московского времени публикации, а не TRADEDATE.
+export function readMoexTom(row: Record<string, unknown> | undefined, day: string, now: number) {
+  if (!row || row.BOARDID !== "CETS" || !Object.values(TOM).some(id=>id===row.SECID)) return;
+  const published = String(row.SYSTIME);
+  if (!published.startsWith(day+" ") || !/^\d{4}-\d{2}-\d{2} \d\d:\d\d:\d\d$/.test(published)) return;
+  const publication = Date.parse(published.replace(" ","T")+"+03:00");
+  if (!Number.isFinite(publication) || publication > now) return;
+  if (row.NUMTRADES === 0 && row.LAST == null) return {noTrades:true} as const;
+  if (typeof row.NUMTRADES !== "number" || row.NUMTRADES < 1 ||
+      typeof row.LAST !== "number" || !Number.isFinite(row.LAST) || row.LAST <= 0 ||
+      !/^\d\d:\d\d:\d\d$/.test(String(row.TIME))) return;
+  const trade = Date.parse(day+"T"+row.TIME+"+03:00");
+  if (!Number.isFinite(trade) || trade > publication) return;
+  return {noTrades:false, last:row.LAST, time:new Date(trade).toISOString()} as const;
+}

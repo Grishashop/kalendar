@@ -1,10 +1,11 @@
+import { STOCK_NAMES, STOCK_TICKERS } from "@/lib/moex/blue-chips";
 import { unstable_cache } from "next/cache";
 import { restoreMissing } from "@/lib/moex/snapshot";
 import { getCache } from "@vercel/functions";
 import { lastCandleBefore, preferIndexCandle, previousMoscowDay, calendarChange, activeContract } from "@/lib/moex/calendar";
 import { NextResponse } from "next/server";
 import { fetchJson, lastOrNull, num, parseIssTable, todayMsk } from "@/lib/moex/iss";
-import { alorTradeTime, mergeQuoteRows, validPrice, type ProviderQuote } from "@/lib/moex/quote-priority";
+import { TOM, readMoexTom, staleTom, preferAlorTom, alorTradeTime, mergeQuoteRows, validPrice, type ProviderQuote } from "@/lib/moex/quote-priority";
 import { candleCloses, getMarketInstruments, getTBankPrices, TICKER_TO_TBANK_UID } from "@/lib/tbank/invest";
 import { alorFetch, getQuotes as getAlorQuotes } from "@/lib/ticker/alor";
 import { SECTOR_GROUPS } from "@/lib/moex/sectors";
@@ -35,6 +36,8 @@ export const maxDuration = 60;
 // --- Контракт ответа (его же использует клиент) ---
 
 export interface Quote {
+  moexDelayed?: boolean;
+  noTomTrades?: boolean;
   closeDay?: string;
   expiry?: string;
   secid: string;
@@ -105,35 +108,6 @@ export interface MarketResponse {
   alorUsed: boolean;
 }
 
-// --- Константы состава ---
-
-// Топ-10 ликвидных бумаг TQBR. Менять состав — только здесь.
-const STOCK_TICKERS = [
-  "SBER",
-  "GAZP",
-  "LKOH",
-  "ROSN",
-  "NVTK",
-  "GMKN",
-  "YDEX",
-  "T",
-  "VTBR",
-  "PLZL",
-];
-
-const STOCK_NAMES: Record<string, string> = {
-  SBER: "Сбербанк",
-  GAZP: "Газпром",
-  LKOH: "Лукойл",
-  ROSN: "Роснефть",
-  NVTK: "Новатэк",
-  GMKN: "Норникель",
-  YDEX: "Яндекс",
-  T: "Т-Технологии",
-  VTBR: "ВТБ",
-  PLZL: "Полюс",
-};
-
 async function fetchAlorQuotes(symbols: string[]): Promise<Map<string, ProviderQuote>> {
   const quotes = new Map<string, ProviderQuote>();
   const requests = [];
@@ -158,6 +132,34 @@ async function fetchAlorQuotes(symbols: string[]): Promise<Map<string, ProviderQ
     }
   }
   return quotes;
+}
+
+// Если последняя сделка у брокера старая, проверяем тот же TOM по
+// внутридневным свечам. Время начала свечи не заменяем временем запроса.
+async function tomCandle(symbol: string, id: string, now: number, today: string) {
+  const from = now - 15 * 60_000;
+  const params = new URLSearchParams({exchange:"MOEX", symbol, tf:"600",
+    from:String(Math.floor(from / 1000)), to:String(Math.floor(now / 1000))});
+  const url = `https://iss.moex.com/iss/engines/currency/markets/selt/boards/CETS/securities/${symbol}/candles.json?interval=10&iss.meta=off&candles.columns=close,begin&from=${today}`;
+  const [bank, broker, iss] = await Promise.all([
+    candleCloses(id, from, now, "CANDLE_INTERVAL_10_MIN").catch(()=>[]),
+    alorFetch("/md/v2/history?"+params, AbortSignal.timeout(3500)).catch(()=>null) as
+      Promise<{history?: {time:number;close:number}[]} | null>,
+    fetchJson(url,1,3000).catch(()=>null),
+  ]);
+  const sources = [
+    {source:"Т-Инвестиции", rows:bank},
+    {source:"Алор", rows:(broker?.history ?? []).map(c=>({time:c.time*1000,close:c.close}))},
+    {source:"Мосбиржа", rows:parseIssTable(iss,"candles").map(c=>({
+      time: Date.parse(String(c.begin).replace(" ","T")+"+03:00"), close:Number(c.close),
+    }))},
+  ];
+  for (const {source,rows} of sources) {
+    const candle = lastCandleBefore(rows,now+1);
+    if (candle && candle.time>=from && candle.close>0) {
+      return {last:candle.close,time:new Date(candle.time).toISOString(),source};
+    }
+  }
 }
 
 function issTable(rows: Record<string, unknown>[]) {
@@ -200,7 +202,7 @@ const URL_FORTS_ALL =
 const URL_CBR = "https://www.cbr-xml-daily.ru/daily_json.js";
 
 const URL_FX_TOM =
-  "https://iss.moex.com/iss/engines/currency/markets/selt/boards/CETS/securities.json?securities=USD000UTSTOM,EUR_RUB__TOM,CNYRUB_TOM&iss.meta=off&iss.only=marketdata&marketdata.columns=SECID,LAST,LASTTOPREVPRICE,UPDATETIME";
+  "https://iss.moex.com/iss/engines/currency/markets/selt/boards/CETS/securities.json?securities=" + Object.values(TOM).join(",") + "&iss.meta=off&iss.only=marketdata&marketdata.columns=SECID,BOARDID,LAST,NUMTRADES,TIME,UPDATETIME,SYSTIME,MARKETPRICE";
 
 function candlesUrl(board: string, secid: string, from: string): string {
   return (
@@ -652,9 +654,9 @@ function buildCurrencies(cbrJson: unknown, fxTomJson: unknown, today: string): Q
   // валютного рынка): вне этого окна LAST пуст, и тогда основным значением
   // становится сам курс ЦБ — дублировать его в cbr уже незачем.
   const FX = [
-    { tomSecid: "USD000UTSTOM", cbrCode: "USD", cbrSecid: "USD_CBR", exchangeName: "Доллар США (биржа)", cbrName: "Доллар США (ЦБ)" },
-    { tomSecid: "EUR_RUB__TOM", cbrCode: "EUR", cbrSecid: "EUR_CBR", exchangeName: "Евро (биржа)", cbrName: "Евро (ЦБ)" },
-    { tomSecid: "CNYRUB_TOM", cbrCode: "CNY", cbrSecid: "CNY_CBR", exchangeName: "Юань (биржа)", cbrName: "Юань (ЦБ)" },
+    { tomSecid: TOM.USD, cbrCode: "USD", cbrSecid: "USD_CBR", exchangeName: "Доллар США (биржа)", cbrName: "Доллар США (ЦБ)" },
+    { tomSecid: TOM.EUR, cbrCode: "EUR", cbrSecid: "EUR_CBR", exchangeName: "Евро (биржа)", cbrName: "Евро (ЦБ)" },
+    { tomSecid: TOM.CNY, cbrCode: "CNY", cbrSecid: "CNY_CBR", exchangeName: "Юань (биржа)", cbrName: "Юань (ЦБ)" },
   ];
 
   for (const fx of FX) {
@@ -829,7 +831,7 @@ export async function GET(request: Request) {
     stockIds.push(id);
   }
 
-  const fxSymbols = ["USD000UTSTOM", "EUR_RUB__TOM", "CNYRUB_TOM"];
+  const fxSymbols: string[] = Object.values(TOM);
   for (const symbol of fxSymbols) instruments.set(symbol, `${symbol}_CETS`);
   const indexSymbols = ["IMOEX2", "RTSI"];
   for (const [symbol, catalog] of [
@@ -901,7 +903,20 @@ export async function GET(request: Request) {
     const price = tbankPrices.get(id);
     if (validPrice(price)) tbank.set(symbol, price);
   }
-  const alor = await fetchAlorQuotes([...instruments.keys()].filter((symbol) => !tbank.has(symbol)));
+  const requestedAt = Date.now();
+  const missingTom = fxSymbols.filter(symbol => staleTom(tbank.get(symbol), requestedAt));
+  const [alor, tomCandles] = await Promise.all([
+    fetchAlorQuotes([...instruments.keys()].filter(symbol => !tbank.has(symbol) || missingTom.includes(symbol))),
+    Promise.all(missingTom.map(async symbol => ({
+      symbol, candle: await tomCandle(symbol, instruments.get(symbol)!, requestedAt, today).catch(()=>null),
+    }))),
+  ]);
+  for (const symbol of fxSymbols) {
+    const primary = tbank.get(symbol);
+    if (!primary) continue;
+    if (preferAlorTom(primary, alor.get(symbol), Date.now())) tbank.delete(symbol);
+    else alor.delete(symbol);
+  }
   const merge = (
     raw: unknown,
     symbols: string[],
@@ -914,7 +929,31 @@ export async function GET(request: Request) {
   const indicesJson = merge(val(indicesR), indexSymbols, "CURRENTVALUE");
   const stocksJson = merge(stocksRaw, STOCK_TICKERS);
   const fortsJson = merge(fortsRaw, [...futures.keys()], "LAST", [...futures.values()]);
-  const fxTomJson = merge(val(fxTomR), fxSymbols);
+  // Не смешиваем LAST биржи с временем брокера. Сначала выбираем
+  // источник, затем одновременно переносим цену и метку времени.
+  const fxRows = parseIssTable(val(fxTomR), "marketdata");
+  const tomSources = new Map<string,{source:string; time:string; delayed:boolean}>();
+  const noTrades = new Set<string>();
+  const selected = fxSymbols.flatMap(symbol => {
+    const broker = tbank.get(symbol) ?? alor.get(symbol);
+    const candle = tomCandles.find(item=>item.symbol===symbol)?.candle;
+    const iss = readMoexTom(fxRows.find(row=>row.SECID===symbol),today,Date.now());
+    if (iss?.noTrades) noTrades.add(symbol);
+    const price = (last:number,time:string,source:string,delayed=false) => {
+      tomSources.set(symbol,{time,source,delayed});
+      return [{SECID:symbol,LAST:last}];
+    };
+    if (broker?.time && !staleTom(broker,Date.now())) {
+      return price(broker.last,broker.time,tbank.has(symbol) ? "Т-Инвестиции" : "Алор");
+    }
+    if (candle && candle.source !== "Мосбиржа") {
+      return price(candle.last,candle.time,candle.source+" · закрытие свечи");
+    }
+    if (iss && !iss.noTrades) return price(iss.last,iss.time,"Мосбиржа · TOM",true);
+    if (candle) return price(candle.last,candle.time,"Мосбиржа · закрытие свечи",true);
+    return [];
+  });
+  const fxTomJson = {marketdata:issTable(selected)};
   const topStocksJson = merge(topStocksRaw, [...stockSymbols]);
   const topFuturesJson = merge(topFuturesRaw, [...futures.keys()], "LAST", [...futures.values()]);
 
@@ -940,7 +979,11 @@ export async function GET(request: Request) {
         : q.secid.startsWith("CNY")
           ? "CNY"
           : null;
-    return { ...q, future: code ? (currencyFutures[code] ?? null) : null };
+    const feed = tomSources.get(q.secid);
+    return { ...q, future: code ? (currencyFutures[code] ?? null) : null,
+      ...(feed && {source:feed.source,observedAt:feed.time,moexDelayed:feed.delayed}),
+      ...(code && !feed && noTrades.has(TOM[code]) && {noTomTrades:true}),
+    };
   });
 
   const body: MarketResponse = {
@@ -980,13 +1023,14 @@ export async function GET(request: Request) {
     const id = q.secid === "IMOEX" ? "IMOEX2" : q.secid;
     const tb = tbank.get(id), broker = alor.get(id);
     q.source ??= tb ? "Т-Инвестиции" : broker ? "Алор" : id.endsWith("_CBR") ? "ЦБ" : "Мосбиржа";
-    q.observedAt = q.candleTime ?? tb?.time ?? broker?.time;
+    q.observedAt ??= q.candleTime ?? tb?.time ?? broker?.time;
     q.receivedAt = receivedAt;
   }
   const quoteTimes = new Map<string, string>();
   for (const [id, quote] of [...alor, ...tbank]) {
     if (quote.time) quoteTimes.set(id, quote.time);
   }
+  for (const [symbol,feed] of tomSources) quoteTimes.set(symbol,feed.time);
   for (const q of body.indices) {
     if (q.candleTime) quoteTimes.set(q.secid === "IMOEX" ? "IMOEX2" : q.secid, q.candleTime);
   }

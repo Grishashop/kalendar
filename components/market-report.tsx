@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { drawFlag, drawCommodity } from "./market-report-icons";
+import { TOM, currentTomPrice } from "@/lib/moex/quote-priority";
+import { STOCK_TICKERS } from "@/lib/moex/blue-chips";
+import { drawFlag, drawCommodity, drawMarketIllustration } from "./market-report-icons";
 import type { MarketResponse, Quote, FutureInfo } from "@/app/api/market/route";
 
 const ink = "#f4f7fd", muted = "#afc1d9", green = "#49e2b1", red = "#ff8988", amber = "#ffca76";
@@ -47,7 +49,7 @@ function marketComment(data: MarketResponse) {
 function draw(canvas: HTMLCanvasElement, data: MarketResponse, logos: Map<string,HTMLImageElement>, note: string, demo:boolean) {
   const now = data.generatedAt ?? data.stocks[0]?.receivedAt;
   const day = data.calendarDay;
-  const stocks = [...data.stocks].sort((a,b)=>(b.changePct ?? -Infinity)-(a.changePct ?? -Infinity));
+  const stocks = data.stocks.filter(q=>STOCK_TICKERS.includes(q.secid)).sort((a,b)=>(b.changePct ?? -Infinity)-(a.changePct ?? -Infinity));
   const usable = stocks.filter(q=>!q.cached && q.changePct != null);
   const up = usable.filter(q=>q.changePct! > 0).length;
   const down = usable.filter(q=>q.changePct! < 0).length;
@@ -60,10 +62,11 @@ function draw(canvas: HTMLCanvasElement, data: MarketResponse, logos: Map<string
     if (!lines.length || ctx.measureText(next).width > 808) lines.push(word);
     else lines[lines.length-1] = next;
   }
-  const currenciesTop = 222;
-  const stocksTop = currenciesTop + 200;
-  const commoditiesTop = stocksTop + 117 + stocks.length * 46;
-  const commentTop = commoditiesTop + 205;
+  const marketsTop = 239;
+  const marketRow = (i: number) => marketsTop + 112 + i * 55;
+  const stocksTop = marketRow(2) + 24;
+  const rows = Math.ceil(stocks.length / 2);
+  const commentTop = stocksTop + 130 + rows * 45;
   const commentHeight = lines.length ? 60 + lines.length * 28 : 0;
   const footerTop = commentTop + commentHeight;
   const compared = [...stocks,...data.indices,...data.commodities,
@@ -72,7 +75,8 @@ function draw(canvas: HTMLCanvasElement, data: MarketResponse, logos: Map<string
   const basis = dates.length === 1 ? "К закрытию "+date(dates[0]) :
     dates.length === 2 ? "К закрытию "+date(dates[0])+"   ·   * к закрытию "+date(dates[1]) :
     "К последнему закрытию до 00:00 МСК";
-  const showWarning = [...compared,...data.currencies.filter(q=>!q.secid.endsWith("_CBR"))].some(isStale);
+  const delayed = data.currencies.some(q=>q.moexDelayed || q.noTomTrades);
+  const showWarning = delayed || [...compared,...data.currencies.filter(q=>!q.secid.endsWith("_CBR"))].some(isStale);
   const height = footerTop + 72 + (showWarning ? 23 : 0);
   canvas.width = 1800;
   canvas.height = height * 2;
@@ -90,9 +94,9 @@ function draw(canvas: HTMLCanvasElement, data: MarketResponse, logos: Map<string
     ctx.fillText(value,x,y,width);
   }
   const rule = (y:number)=>box(30,y,840,1,"#283a50");
-  function delta(q:Quote | FutureInfo | undefined,x:number,y:number,size=21) {
+  function delta(q:Quote | FutureInfo | undefined,x:number,y:number,size=21,width=122) {
     const marker = dates.length===2 && q?.changePct != null && q.closeDay===dates[1] ? "*" : "";
-    text(pct(q?.changePct)+marker,x,y,size,color(q?.changePct),true,true,122);
+    text(pct(q?.changePct)+marker,x,y,size,color(q?.changePct),true,true,width);
   }
   function isStale(q?:Quote | FutureInfo) {
     return !q || !msk(q.observedAt).startsWith(day ?? "") ||
@@ -104,10 +108,6 @@ function draw(canvas: HTMLCanvasElement, data: MarketResponse, logos: Map<string
   box(0,0,900,height,"#0b1422");
   text(demo?"Российский рынок  ·  ДЕМО":"Российский рынок",30,51,demo?29:34,ink,true);
   text(date(day)+"."+day?.slice(0,4)+"   ·   Сформировано "+(msk(now).slice(11,16)||"—")+" МСК",870,47,18,muted,false,true);
-  function headers(y:number, labels:string[], positions:number[]) {
-    labels.forEach((label,i)=>text(label,positions[i],y,16,muted,false,i!==0));
-    rule(y+12);
-  }
   ["IMOEX","RTSI"].forEach((id,i)=>{
     const x = 30+i*428;
     const q = data.indices.find(row=>row.secid===id);
@@ -133,56 +133,94 @@ function draw(canvas: HTMLCanvasElement, data: MarketResponse, logos: Map<string
     text(number(f?.last),x+246,204,19,priceColor(f),false,true,120);
     delta(f,x+392,204,18);
   });
-  text("Валюты",30,currenciesTop+34,23,ink,true);
-  headers(currenciesTop+66,["Рубли","ЦБ "+date(data.cbrDate),"Котировка","Контракт","Фьючерс","Изм. фьючерса"],[30,205,365,520,675,870]);
-  ["USD","EUR","CNY"].forEach((code,i)=>{
-    const q = data.currencies.find(row=>row.secid.startsWith(code));
+  // Две половины общей таблицы с одинаковой высотой строк.
+  box(30,marketsTop-1,840,1.5,"#40546e");
+  drawMarketIllustration(ctx,"fx",30,marketsTop+10);
+  drawMarketIllustration(ctx,"commodities",466,marketsTop+10);
+  text("Валюты, ₽",84,marketsTop+37,23,ink,true);
+  text("Сырьё",520,marketsTop+37,23,ink,true);
+  const heading = marketsTop+68;
+  text("Валюта",30,heading,16,muted);
+  text("ЦБ "+date(data.cbrDate),196,heading,16,muted,false,true);
+  text("TOM",271,heading,16,muted,false,true);
+  text("Фьючерс",352,heading,16,muted,false,true);
+  text("Изм. фьюч.",434,heading,15,muted,false,true,77);
+  text("Фьючерс",466,heading,16,muted);
+  text("Цена",751,heading,16,muted,false,true);
+  text("Изменение",870,heading,16,muted,false,true);
+  box(450,marketsTop,1,stocksTop-marketsTop,"#304159");
+  rule(heading+11);
+  for (const i of [0,1]) {
+    const y = marketRow(i)+23;
+    box(30,y,404,1,"#213349");
+    box(466,y,404,1,"#213349");
+  }
+  (Object.keys(TOM) as (keyof typeof TOM)[]).forEach((code,i)=>{
+    const tom = data.currencies.find(row=>row.secid===TOM[code]);
+    const q = tom ?? data.currencies.find(row=>row.secid===code+"_CBR");
     const f = q?.future ?? undefined;
     const official = q?.secid.endsWith("_CBR");
-    const y=currenciesTop+108+i*40;
-    drawFlag(ctx,code,30,y-17);
-    text(code,71,y,19,ink,true);
-    text(number(!data.cbrDate || q?.cached ? null : official ? q?.last : q?.cbr?.value),205,y,19,muted,false,true);
-    text(official||q?.cached?"—":number(q?.last),365,y,19,official||q?.cached?muted:priceColor(q),false,true);
-    text(f?.shortName||"—",520,y,17,muted,false,true,114);
-    text(number(f?.last),675,y,19,priceColor(f),false,true);
-    delta(f,870,y,19);
-  });
-  text("Голубые фишки",30,stocksTop+40,24,ink,true);
-  text(usable.length ? up+" растут   ·   "+flat+" без изменений   ·   "+down+" падают   ·   учтено "+usable.length+"/10" : "Нет подтверждённых изменений",870,stocksTop+39,18,muted,false,true);
-  let left = 30;
-  for (const [count,fill] of [[up,green],[flat,muted],[down,red],[10-usable.length,"#394a62"]] as const) {
-    if (count>0) box(left,stocksTop+56,count*84,7,fill,3);
-    left+=count*84;
-  }
-  headers(stocksTop+96,["Компания","Цена, ₽","Изменение"],[30,607,870]);
-  stocks.forEach((q,i)=>{
-    const y = stocksTop+144+46*i;
-    const logo = logos.get(q.secid);
-    if (logo) {
-      ctx.save();
-      box(30,y-22,28,28,"white",7);
-      ctx.clip();
-      ctx.drawImage(logo,30,y-22,28,28);
-      ctx.restore();
+    const y = marketRow(i);
+    drawFlag(ctx,code,30,y-16);
+    text(code,68,y,18,ink,true);
+    text(number(!data.cbrDate || q?.cached ? null : official ? q?.last : q?.cbr?.value),196,y,17,muted,false,true,73);
+    const rate = currentTomPrice(tom, Date.parse(now ?? ""));
+    if (rate == null) {
+      text(q?.noTomTrades ? "нет сделок" : "нет цены",271,y,14,amber,false,true,68);
+    } else if (tom?.moexDelayed) {
+      text(number(rate),271,y-8,17,amber,false,true,68);
+      text(msk(tom.observedAt).slice(11,16),271,y+11,14,amber,false,true,68);
+    } else {
+      text(number(rate),271,y,17,ink,false,true,68);
     }
-    text(q.name,71,y,21,ink,true,false,225);
-    text(q.secid,325,y,17,muted);
-    text(number(q.last),607,y,21,priceColor(q),false,true,176);
-    delta(q,870,y);
-    rule(y+14);
+    text(number(f?.last),352,y-8,18,priceColor(f),false,true,73);
+    text(f?.shortName||"—",352,y+11,14,muted,false,true,78);
+    delta(f,434,y,18,75);
   });
-  text("Сырьё",30,commoditiesTop+35,23,ink,true);
-  headers(commoditiesTop+66,["Фьючерс","Цена","Изменение"],[30,607,870]);
   ["Brent","Золото","Природный газ"].forEach((name,i)=>{
     const q = data.commodities.find(row=>row.name===name);
-    const y=commoditiesTop+107+i*37;
-    drawCommodity(ctx,name,30,y-21);
-    text(name,71,y,19,ink,true);
-    text(q?.contract||"—",290,y,17,muted,false,false,116);
-    text(number(q?.last)+" "+(q?.unit??""),607,y,19,priceColor(q),false,true,185);
-    delta(q,870,y,19);
+    const y = marketRow(i);
+    drawCommodity(ctx,name,466,y-20);
+    text(name,505,y-8,18,ink,true,false,146);
+    text(q?.contract||"—",505,y+11,15,muted,false,false,146);
+    text(number(q?.last),751,y-8,19,priceColor(q),false,true,94);
+    text(q?.unit??"",751,y+11,15,muted,false,true);
+    delta(q,870,y,19,108);
   });
+  const total = STOCK_TICKERS.length;
+  drawMarketIllustration(ctx,"chips",30,stocksTop+12);
+  text("Голубые фишки",84,stocksTop+40,23,ink,true);
+  text(usable.length ? "Рост "+up+"   ·   Без изменений "+flat+"   ·   Снижение "+down+"   ·   Учтено "+usable.length+"/"+total : "Нет подтверждённых изменений",870,stocksTop+39,18,muted,false,true);
+  let left = 30;
+  for (const [count,fill] of [[up,green],[flat,muted],[down,red],[total-usable.length,"#394a62"]] as const) {
+    const width = 840 * count / total;
+    if (count>0) box(left,stocksTop+56,width,7,fill,3);
+    left+=width;
+  }
+
+  // Сортировка сверху вниз, затем продолжение в правой колонке.
+  for (let col = 0; col < 2; col++) {
+    const x = 30 + col * 436;
+    text("Компания",x,stocksTop+96,16,muted);
+    text("Цена, ₽",x+285,stocksTop+96,16,muted,false,true);
+    text("Изменение",x+404,stocksTop+96,16,muted,false,true);
+    box(x,stocksTop+108,404,1,"#283a50");
+    stocks.slice(col*rows,(col+1)*rows).forEach((q,i)=>{
+      const y = stocksTop+138+45*i;
+      const logo = logos.get(q.secid);
+      if (logo) {
+        ctx.save();
+        box(x,y-20,26,26,"white",7);
+        ctx.clip();
+        ctx.drawImage(logo,x,y-20,26,26);
+        ctx.restore();
+      }
+      text(q.name,x+36,y,19,ink,true,false,142);
+      text(number(q.last),x+285,y,19,priceColor(q),false,true,99);
+      delta(q,x+404,y,19,108);
+      box(x,y+15,404,1,"#283a50");
+    });
+  }
   if (commentHeight) {
     box(30,commentTop,840,commentHeight,"#152a42",10);
     box(30,commentTop,5,commentHeight,"#83bdff",2);
@@ -197,7 +235,7 @@ function draw(canvas: HTMLCanvasElement, data: MarketResponse, logos: Map<string
   if (data.cbrDate && !sources.includes("ЦБ")) sources.push("ЦБ");
   text(demo ? "ДЕМО  ·  Условные цены и даты закрытия для проверки макета" :
     "Источники  ·  "+sources.join(", "),30,height-20,16,muted);
-  if (showWarning) text("Жёлтым отмечены цены старше 15 минут, кэш или неизвестное время. Прочерк — нет данных.",30,footerTop+49,16,amber);
+  if (showWarning) text(delayed ? "TOM · MOEX с задержкой 15 мин. Под ценой указано время сделки или свечи, МСК." : "Жёлтым отмечены цены старше 15 минут, кэш или неизвестное время. Прочерк — нет данных.",30,footerTop+49,16,amber);
 }
 
 export function MarketReport({data,disabled,demo=false}:{data:MarketResponse;disabled:boolean;demo?:boolean}) {

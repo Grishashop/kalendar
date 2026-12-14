@@ -83,3 +83,78 @@ export function drawCommodity(ctx: CanvasRenderingContext2D, name: string, x: nu
   }
   ctx.restore();
 }
+
+// Общие иллюстрации разделов. Координаты заданы для холста 44 × 36.
+export function drawMarketIllustration(ctx: CanvasRenderingContext2D, kind: "fx" | "commodities" | "chips", x: number, y: number) {
+  ctx.save();
+  ctx.translate(x,y);
+  function gradient(a:string,b:string) {
+    const fill = ctx.createLinearGradient(0,0,14,24);
+    fill.addColorStop(0,a);
+    fill.addColorStop(1,b);
+    return fill;
+  }
+  function ellipse(cx:number,cy:number,rx:number,ry:number,fill:string | CanvasGradient) {
+    ctx.fillStyle=fill;
+    ctx.beginPath();
+    ctx.ellipse(cx,cy,rx,ry,0,0,Math.PI*2);
+    ctx.fill();
+  }
+  if (kind === "chips") {
+    for (const [x,y] of [[15,26],[15,20],[15,14],[28,23]]) {
+      ellipse(x,y+3,14,7,"#104baf");
+      for (const dx of [-10,-2,7]) {
+        ctx.fillStyle="#aedcff";
+        ctx.fillRect(x+dx,y+4,4,dx===-2 ? 6 : 4);
+      }
+      ellipse(x,y,14,7,"#65caff");
+      ellipse(x,y,12,5.5,"#2076e9");
+      ellipse(x,y,8,4,"#bfebff");
+      ellipse(x,y,6.5,3,"#1b59c4");
+    }
+  } else if (kind === "fx") {
+    for (const [symbol,cx,cy,light,dark] of [
+      ["€",14,14,"#bbebff","#417dff"],
+      ["$",29,22,"#fff4a9","#eda32a"],
+    ] as const) {
+      ctx.save();
+      ctx.translate(cx,cy);
+      ellipse(0,1,14,14,"#0b1422");
+      ellipse(0,1,13,13,dark);
+      ellipse(0,-1,13,13,light);
+      ellipse(0,-1,11.5,11.5,gradient(light,dark));
+      ctx.fillStyle="#10213b";
+      ctx.font="bold 18px Arial";
+      ctx.textAlign="center";
+      ctx.fillText(symbol,0,5);
+      ctx.restore();
+    }
+  } else {
+    ctx.fillStyle=gradient("#8bcbf8","#285489");
+    ctx.fillRect(3,6,24,24);
+    ellipse(15,30,12,4,"#285489");
+    for (const top of [11,23]) {
+      ctx.fillStyle="#193c65";
+      ctx.fillRect(2,top,26,3);
+      ctx.fillStyle="#a9d8ff";
+      ctx.fillRect(2,top,26,1);
+    }
+    ellipse(15,6,13,4.5,"#b6dcfa");
+    ellipse(15,6,10,3,"#518bbd");
+    ellipse(10,6,2,1.3,"#173658");
+    ctx.fillStyle="#e5f6ff";
+    ctx.fill(new Path2D("M14 14Q7 22 14 22Q21 22 14 14Z"));
+    for (const [dx,dy] of [[24,18],[17,26],[31,26]]) {
+      ctx.save();
+      ctx.translate(dx,dy);
+      ctx.fillStyle="#ae6316";
+      ctx.fill(new Path2D("M2 0H11L14 9H-1Z"));
+      ctx.fillStyle="#ffbd39";
+      ctx.fill(new Path2D("M2 0H10L12 7H0Z"));
+      ctx.fillStyle="#fff3a2";
+      ctx.fill(new Path2D("M2 0H11L9 2H1.5Z"));
+      ctx.restore();
+    }
+  }
+  ctx.restore();
+}
